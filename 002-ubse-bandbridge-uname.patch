@@ -1,0 +1,17 @@
+diff --git a/build.sh b/build.sh
+index e1fbcef3..48e7e099 100644
+--- a/build.sh
++++ b/build.sh
+@@ -364,11 +364,7 @@ function build_cmake() {
+     if [[ "$generator" == 'Ninja' ]]; then
+         force_colored_output='ON'
+     fi
+-    if rpm -q kernel-devel >/dev/null 2>&1; then
+-        KERNEL_VERSION=$(rpm -q kernel-devel | head -1 | awk -F 'kernel-devel-' '{print $2}')
+-    else
+-        KERNEL_VERSION=$(uname -r)
+-    fi
++    KERNEL_VERSION=$(uname -r)
+     # CMake 配置
+     export B_VERSION="${deploy_version}"
+     export TRANS_PARAMS="${trans_params[@]}"
