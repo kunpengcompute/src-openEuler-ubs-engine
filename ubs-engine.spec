@@ -12,6 +12,7 @@ License:        Mulan PSL v2
 URL:            https://atomgit.com/openeuler/ubs-engine
 Source0:        %{name}-%{version}.tar.gz
 Patch0:         001-ubse-bandbridge-vmalloc.patch
+Patch1:         002-ubse-bandbridge-uname.patch
 Group:          System Environment/Base
 Vendor:         Huawei Technologies Co., Ltd.
 Prefix: /usr
@@ -196,7 +197,7 @@ fi
 
 %prep
 %setup -q -T -b 0 -c -n %{project_dir}
-%patch -P 0 -p1
+%autopatch -p1
 
 %build
 cd %{_builddir}/%{project_dir}/
