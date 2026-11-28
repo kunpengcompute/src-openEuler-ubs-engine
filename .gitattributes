@@ -1,0 +1,4 @@
+# 按字节原样保存，避免行尾被 core.autocrlf 归一化后与源码包不一致
+*.patch -text
+*.spec -text
+*.tar.gz binary

@@ -1,7 +1,7 @@
 # ubs-engine
 
 #### Description
-Source repository for ubs-engine
+Ubs-engine provides resource pooling and dynamic scheduling for memory/DPU and other resources, supports distributed automatic primary node selection, and implements N-1 HA. It servers as the core control-plane reference implementation for UB compution system.
 
 #### Software Architecture
 Software architecture description

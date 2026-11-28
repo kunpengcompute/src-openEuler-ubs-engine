@@ -1,0 +1,40 @@
+diff --git a/build.sh b/build.sh
+index e1fbcef..9cd51c2 100644
+--- a/build.sh
++++ b/build.sh
+@@ -364,10 +364,20 @@ function build_cmake() {
+     if [[ "$generator" == 'Ninja' ]]; then
+         force_colored_output='ON'
+     fi
+-    if rpm -q kernel-devel >/dev/null 2>&1; then
+-        KERNEL_VERSION=$(rpm -q kernel-devel | head -1 | awk -F 'kernel-devel-' '{print $2}')
++    # 内核版本优先使用外部显式指定的值（与 spec 中 kernel_version 宏保持一致），
++    # 否则从已安装的 kernel-devel 包获取，不使用 uname -r（构建环境内核可能与目标不一致）
++    if [ -n "${KERNEL_VERSION:-}" ]; then
++        log_info "Use specified KERNEL_VERSION: ${KERNEL_VERSION}"
+     else
+-        KERNEL_VERSION=$(uname -r)
++        KERNEL_DEVEL_COUNT=$(rpm -qa kernel-devel 2>/dev/null | wc -l | tr -d ' ' || true)
++        if [ "$KERNEL_DEVEL_COUNT" -eq 1 ]; then
++            KERNEL_VERSION=$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' kernel-devel 2>/dev/null || true)
++        else
++            log_info "Error: Cannot determine KERNEL_VERSION, ${KERNEL_DEVEL_COUNT} kernel-devel package(s) installed."
++            log_info "Please install exactly one kernel-devel package, or specify the kernel version explicitly:"
++            log_info "    KERNEL_VERSION=<version-release.arch> bash build.sh ..."
++            exit 1
++        fi
+     fi
+     # CMake 配置
+     export B_VERSION="${deploy_version}"
+     export TRANS_PARAMS="${trans_params[@]}"
+diff --git a/src/adapter_plugins/bandbridge/CMakeLists.txt b/src/adapter_plugins/bandbridge/CMakeLists.txt
+index 0783136..cc7ef64 100644
+--- a/src/adapter_plugins/bandbridge/CMakeLists.txt
++++ b/src/adapter_plugins/bandbridge/CMakeLists.txt
+@@ -1,4 +1,5 @@
+-set(KDIR /lib/modules/${KERNEL_VERSION}/build)
++# 内核构建路径取自 kernel-devel 安装目录，不使用 /lib/modules/$(uname -r)/build
++set(KDIR /usr/src/kernels/${KERNEL_VERSION})
+ set(MODULE_NAME bandbridge)
+ set(MODULE_OUTPUT_DIR ${CMAKE_BINARY_DIR}/modules)
+ 
