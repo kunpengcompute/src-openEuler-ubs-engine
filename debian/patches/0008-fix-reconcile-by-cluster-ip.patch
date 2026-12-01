@@ -1,0 +1,359 @@
+diff --git a/src/controllers/mem/mem_controller/ubse_mem_controller.cpp b/src/controllers/mem/mem_controller/ubse_mem_controller.cpp
+index 93c6393da..cd2ab78b1 100644
+--- a/src/controllers/mem/mem_controller/ubse_mem_controller.cpp
++++ b/src/controllers/mem/mem_controller/ubse_mem_controller.cpp
+@@ -12,6 +12,7 @@
+ 
+ #include "ubse_mem_controller.h"
+ #include <securec.h>
++#include <algorithm>
+ #include <string>
+ #include <unordered_map>
+ #include <vector>
+@@ -24,7 +25,9 @@
+ #include "ubse_mem_controller_module.h"
+ #include "ubse_mem_controller_query_api.h"
+ #include "ubse_mmi_interface.h"
++#include "ubse_net_util.h"
+ #include "ubse_node_controller.h"
++#include "adapter_plugins/mti/ubse_mti_interface.h"
+ #include "api/ubse_mem_controller_helper.h"
+ #include "message/ubse_mem_opt_req_simpo.h"
+ #include "message/ubse_mem_opt_result_simpo.h"
+@@ -287,15 +290,33 @@ void ProcessDebtInfo(const NodeMemDebtInfoMap& memDebtInfoMap, const std::string
+ }
+ 
+ // 辅助函数：检查对账状态
+-UbseResult CheckReconciliationStatus(const std::set<uint32_t>& staticNodeInfoList,
++UbseResult CheckReconciliationStatus(const std::set<std::string>& clusterIpSet,
+                                      const std::unordered_map<std::string, ubse::nodeController::UbseNodeInfo>& nodeMap,
+                                      const std::string& targetNodeId)
+ {
+     if (!targetNodeId.empty() && IsNodeWorking(targetNodeId, nodeMap)) {
+         return UBSE_OK;
+     }
+-    for (const auto& nodeId : staticNodeInfoList) {
+-        std::string tmpNodeId = std::to_string(nodeId);
++    // 构造ip->nodeId映射，node controller中不存在的ip对应空nodeId
++    std::unordered_map<std::string, std::string> ipToNodeIdMap;
++    for (const auto& nodePair : nodeMap) {
++        ipToNodeIdMap[nodePair.second.comIp] = nodePair.first;
++    }
++    for (const auto& ip : clusterIpSet) {
++        std::string tmpNodeId;
++        auto ipIt = ipToNodeIdMap.find(ip);
++        if (ipIt != ipToNodeIdMap.end()) {
++            tmpNodeId = ipIt->second;
++        }
++        if (tmpNodeId.empty()) {
++            std::string existNodeInfo;
++            for (const auto& existPair : ipToNodeIdMap) {
++                existNodeInfo += "[" + utils::UbseNetUtil::MaskIp(existPair.first) + "->" + existPair.second + "]";
++            }
++            UBSE_LOG_WARN << "Node with ip=" << utils::UbseNetUtil::MaskIp(ip)
++                          << " does not exist in node controller, existing nodes: " << existNodeInfo;
++            return UBSE_MEMCONTROLLER_ERROR_PAR_SUCCESS; // 2:部分成功，节点不存在
++        }
+         if (tmpNodeId == targetNodeId) {
+             continue;
+         }
+@@ -315,16 +336,34 @@ UbseResult CheckReconciliationStatus(const std::set<uint32_t>& staticNodeInfoLis
+     return UBSE_OK;
+ }
+ 
+-// 辅助函数：检查对账状态,过滤
++// 辅助函数：检查对账状态
+ UbseResult CheckReconciliationStatusWithFault(
+-    const std::set<uint32_t>& staticNodeInfoList,
++    const std::set<std::string>& clusterIpSet,
+     const std::unordered_map<std::string, ubse::nodeController::UbseNodeInfo>& nodeMap, const std::string& targetNodeId)
+ {
+     if (!targetNodeId.empty() && IsNodeWorking(targetNodeId, nodeMap)) {
+         return UBSE_OK;
+     }
+-    for (const auto& nodeId : staticNodeInfoList) {
+-        std::string tmpNodeId = std::to_string(nodeId);
++    // 构造ip->nodeId映射，node controller中不存在的ip对应空nodeId
++    std::unordered_map<std::string, std::string> ipToNodeIdMap;
++    for (const auto& nodePair : nodeMap) {
++        ipToNodeIdMap[nodePair.second.comIp] = nodePair.first;
++    }
++    for (const auto& ip : clusterIpSet) {
++        std::string tmpNodeId;
++        auto ipIt = ipToNodeIdMap.find(ip);
++        if (ipIt != ipToNodeIdMap.end()) {
++            tmpNodeId = ipIt->second;
++        }
++        if (tmpNodeId.empty()) {
++            std::string existNodeInfo;
++            for (const auto& existPair : ipToNodeIdMap) {
++                existNodeInfo += "[" + utils::UbseNetUtil::MaskIp(existPair.first) + "->" + existPair.second + "]";
++            }
++            UBSE_LOG_WARN << "Node with ip=" << utils::UbseNetUtil::MaskIp(ip)
++                          << " does not exist in node controller, existing nodes: " << existNodeInfo;
++            return UBSE_MEMCONTROLLER_ERROR_PAR_SUCCESS; // 2:部分成功，节点不存在
++        }
+         if (tmpNodeId == targetNodeId) {
+             continue;
+         }
+@@ -345,6 +384,23 @@ UbseResult CheckReconciliationStatusWithFault(
+     return UBSE_OK;
+ }
+ 
++// 辅助函数：获取去重后的集群IP列表
++UbseResult GetClusterIpSet(std::set<std::string>& clusterIpSet)
++{
++    std::vector<std::string> clusterIpLists;
++    const auto ipListRet = adapter_plugins::mti::UbseMtiInterface::GetInstance().GetClusterIpList(clusterIpLists);
++    if (ipListRet != UBSE_OK) {
++        UBSE_LOG_ERROR << "The GetClusterIpList method call failed.";
++        return UBSE_ERR_INTERNAL;
++    }
++    if (clusterIpLists.empty()) {
++        UBSE_LOG_WARN << "Cluster IP list is empty";
++        return UBSE_ERR_INTERNAL;
++    }
++    clusterIpSet = std::set<std::string>(clusterIpLists.begin(), clusterIpLists.end());
++    return UBSE_OK;
++}
++
+ // 主函数
+ UbseResult UbseGetNumaMemDebtInfoWithNode(const std::string& nodeId, std::vector<UbseNumaMemoryDebtInfo>& debtInfos)
+ {
+@@ -360,6 +416,13 @@ UbseResult UbseGetNumaMemDebtInfoWithNode(const std::string& nodeId, std::vector
+     std::unordered_map<std::string, ubse::nodeController::UbseNodeInfo> nodeMap =
+         UbseNodeController::GetInstance().GetAllNodes();
+ 
++    // 获取去重后的集群IP列表
++    std::set<std::string> clusterIpSet;
++    const auto ipSetRet = GetClusterIpSet(clusterIpSet);
++    if (ipSetRet != UBSE_OK) {
++        return ipSetRet;
++    }
++
+     // 检查节点是否存在
+     if (!IsNodeInStaticList(nodeId, staticNodeInfoList)) {
+         UBSE_LOG_ERROR << "Invalid argument, nodeId does not exist static node list! nodeId=" << nodeId;
+@@ -378,15 +441,31 @@ UbseResult UbseGetNumaMemDebtInfoWithNode(const std::string& nodeId, std::vector
+     ProcessDebtInfo(memDebtInfoMap, nodeId, nodeMap, debtInfos);
+ 
+     // 检查对账完成状态
+-    auto retCode = CheckReconciliationStatusWithFault(staticNodeInfoList, nodeMap, nodeId);
++    auto retCode = CheckReconciliationStatusWithFault(clusterIpSet, nodeMap, nodeId);
+     UBSE_LOG_INFO << "The UbseGetNumaMemDebtInfoWithNode method has been executed end, return code=" << retCode;
+     return retCode;
+ }
+ 
+ UbseResult UbseGetNumaMemDebtInfo(std::vector<UbseNumaMemoryDebtInfo>& debtInfos)
+ {
+-    // 获取节点信息
+     std::set<uint32_t> staticNodeInfoList = UbseNodeController::GetInstance().UbseGetAllDeployedNode();
++    // 获取去重后的集群IP列表
++    std::set<std::string> clusterIpSet;
++    const auto ipSetRet = GetClusterIpSet(clusterIpSet);
++    if (ipSetRet != UBSE_OK) {
++        return ipSetRet;
++    }
++
++    std::string staticNodeIds;
++    for (const auto& node : staticNodeInfoList) {
++        staticNodeIds += std::to_string(node) + ",";
++    }
++    std::string clusterIps;
++    for (const auto& ip : clusterIpSet) {
++        clusterIps += utils::UbseNetUtil::MaskIp(ip) + ",";
++    }
++    UBSE_LOG_INFO << "staticNodeInfoList=[" << staticNodeIds << "], clusterIpSet=[" << clusterIps << "]";
++
+     std::unordered_map<std::string, ubse::nodeController::UbseNodeInfo> nodeMap =
+         UbseNodeController::GetInstance().GetAllNodes();
+ 
+@@ -402,7 +481,7 @@ UbseResult UbseGetNumaMemDebtInfo(std::vector<UbseNumaMemoryDebtInfo>& debtInfos
+     ProcessDebtInfo(memDebtInfoMap, "", nodeMap, debtInfos);
+ 
+     // 检查对账完成状态
+-    auto retCode = CheckReconciliationStatus(staticNodeInfoList, nodeMap, "");
++    auto retCode = CheckReconciliationStatus(clusterIpSet, nodeMap, "");
+     UBSE_LOG_INFO << "The UbseGetNumaMemDebtInfo method has been executed end, return code="
+                   << static_cast<uint32_t>(retCode);
+     return retCode;
+@@ -841,6 +920,13 @@ UbseResult UbseGetAddrMemDebtInfoWithNode(const std::string& nodeId, std::vector
+     std::unordered_map<std::string, ubse::nodeController::UbseNodeInfo> nodeMap =
+         UbseNodeController::GetInstance().GetAllNodes();
+ 
++    // 获取去重后的集群IP列表
++    std::set<std::string> clusterIpSet;
++    const auto ipSetRet = GetClusterIpSet(clusterIpSet);
++    if (ipSetRet != UBSE_OK) {
++        return ipSetRet;
++    }
++
+     // 检查节点是否存在
+     if (!IsNodeInStaticList(nodeId, staticNodeInfoList)) {
+         UBSE_LOG_ERROR << "Invalid argument, nodeId does not exist static node list! nodeId=" << nodeId;
+@@ -859,7 +945,7 @@ UbseResult UbseGetAddrMemDebtInfoWithNode(const std::string& nodeId, std::vector
+     ProcessDebtInfoForAddr(memDebtInfoMap, nodeId, nodeMap, debtInfos);
+ 
+     // 检查对账完成状态
+-    UbseResult retCode = CheckReconciliationStatus(staticNodeInfoList, nodeMap, nodeId);
++    UbseResult retCode = CheckReconciliationStatus(clusterIpSet, nodeMap, nodeId);
+     UBSE_LOG_INFO << "The UbseGetAddrMemDebtInfoWithNode method has been executed end, return code=" << retCode;
+     return retCode;
+ }
+diff --git a/src/controllers/node/ubse_node_controller_util.cpp b/src/controllers/node/ubse_node_controller_util.cpp
+index de6a75597..806c1b6d0 100644
+--- a/src/controllers/node/ubse_node_controller_util.cpp
++++ b/src/controllers/node/ubse_node_controller_util.cpp
+@@ -172,6 +172,12 @@ void GetCurNodeInfo(UbseNodeInfo& info)
+         return;
+     }
+ 
++    // 填充本机集群通信IP，用于中心侧对账时按IP匹配节点
++    ret = adapter_plugins::mti::UbseMtiInterface::GetInstance().GetLocalIp(info.comIp);
++    if (ret != UBSE_OK || info.comIp.empty()) {
++        UBSE_LOG_ERROR << "get local cluster comIp failed, " << FormatRetCode(ret);
++    }
++
+     // 只在初始化时获取并存储guid
+     if (info.guid.empty()) {
+         auto lcneModule = ubse::context::UbseContext::GetInstance().GetModule<ubse::mti::UbseLcneModule>();
+diff --git a/src/framework/misc/ubse_net_util.cpp b/src/framework/misc/ubse_net_util.cpp
+index 61ec6b798..dd6a5d400 100644
+--- a/src/framework/misc/ubse_net_util.cpp
++++ b/src/framework/misc/ubse_net_util.cpp
+@@ -55,6 +55,37 @@ bool UbseNetUtil::ValidIpv6Addr(const std::string& ip)
+     return false;
+ }
+ 
++// 日志脱敏：IPv4 保留末端（如 10.1.2.3 -> x.x.x.3），IPv6 保留最后一组（如 fe80::1 -> x:...:1）
++std::string UbseNetUtil::MaskIp(const std::string& ip)
++{
++    if (ValidIpv4Addr(ip)) {
++        auto pos = ip.rfind('.');
++        if (pos != std::string::npos) {
++            return "x.x.x" + ip.substr(pos);
++        }
++        return ip;
++    }
++    in6_addr ipv6{};
++    if (inet_pton(AF_INET6, ip.c_str(), &ipv6) == 1) {
++        // IPv4 映射 IPv6（如 ::ffff:192.168.1.10）：先提取内嵌 IPv4 并按 IPv4 规则脱敏，
++        // 避免 rfind(':') 末段恰好是完整 IPv4 而绕过脱敏
++        if (IN6_IS_ADDR_V4MAPPED(&ipv6)) {
++            char v4Buf[INET_ADDRSTRLEN] = {0};
++            if (inet_ntop(AF_INET, &ipv6.s6_addr[12], v4Buf, sizeof(v4Buf)) != nullptr) {
++                std::string v4Str(v4Buf);
++                auto v4Pos = v4Str.rfind('.');
++                return v4Pos != std::string::npos ? "x.x.x" + v4Str.substr(v4Pos) : v4Str;
++            }
++        }
++        auto pos = ip.rfind(':');
++        if (pos != std::string::npos) {
++            return "x:...:" + ip.substr(pos + 1);
++        }
++        return ip;
++    }
++    return ip;
++}
++
+ // 将点分十进制IP转为32位整数
+ uint32_t UbseNetUtil::IpV4ToInt(const std::string& ip, uint32_t& intIp)
+ {
+diff --git a/src/framework/misc/ubse_net_util.h b/src/framework/misc/ubse_net_util.h
+index dfb39b7fb..a9c1bb719 100644
+--- a/src/framework/misc/ubse_net_util.h
++++ b/src/framework/misc/ubse_net_util.h
+@@ -41,6 +41,9 @@ public:
+     static bool IsSpecialIP(const std::string& ip);
+ 
+     static uint32_t GetIpInfo(std::vector<std::string>& ipInfos);
++
++    // 日志脱敏：隐藏网段，仅保留 IP 末端（主机段），避免日志泄露私有 IP 网段信息
++    static std::string MaskIp(const std::string& ip);
+ };
+ 
+ // 辅助函数：解析字符串IP为UbseIpAddr结构
+diff --git a/test/UT/mem_controller/test_ubse_mem_controller.cpp b/test/UT/mem_controller/test_ubse_mem_controller.cpp
+index 25b730f5f..dc710195e 100644
+--- a/test/UT/mem_controller/test_ubse_mem_controller.cpp
++++ b/test/UT/mem_controller/test_ubse_mem_controller.cpp
+@@ -101,6 +101,7 @@ TEST_F(TestUbseMemController, UbseGetNumaMemDebtInfoWithNode)
+     std::vector<UbseNumaMemoryDebtInfo> debtInfos;
+     EXPECT_EQ(UBSE_ERR_INVALID_ARG, UbseGetNumaMemDebtInfoWithNode(nodeId, debtInfos));
+     nodeId = "1";
++    MOCKER(GetClusterIpSet).stubs().will(returnValue(UBSE_OK));
+     EXPECT_EQ(UBSE_ERR_INVALID_ARG, UbseGetNumaMemDebtInfoWithNode(nodeId, debtInfos));
+     std::set<uint32_t> staticNodeInfoList{};
+     ubse::nodeController::UbseNodeInfo staticNodeInfo1;
+@@ -158,32 +159,39 @@ TEST_F(TestUbseMemController, UbseQueryResult)
+ 
+ TEST_F(TestUbseMemController, CheckReconciliationStatus)
+ {
+-    // 场景 1: targetNodeId 不为空且节点工作正常
+-    std::set<uint32_t> staticNodeInfoList = {1, 2, 3};
++    const std::string ip1 = "192.168.0.1";
++    const std::string ip2 = "192.168.0.2";
++    const std::string ip3 = "192.168.0.3";
+     std::unordered_map<std::string, ubse::nodeController::UbseNodeInfo> nodeMap;
+     nodeMap["1"] = ubse::nodeController::UbseNodeInfo{
+-        .clusterState = ubse::nodeController::UbseNodeClusterState::UBSE_NODE_WORKING};
++        .comIp = ip1, .clusterState = ubse::nodeController::UbseNodeClusterState::UBSE_NODE_WORKING};
+     nodeMap["2"] = ubse::nodeController::UbseNodeInfo{
+-        .clusterState = ubse::nodeController::UbseNodeClusterState::UBSE_NODE_WORKING};
++        .comIp = ip2, .clusterState = ubse::nodeController::UbseNodeClusterState::UBSE_NODE_WORKING};
+     nodeMap["3"] = ubse::nodeController::UbseNodeInfo{
+-        .clusterState = ubse::nodeController::UbseNodeClusterState::UBSE_NODE_WORKING};
++        .comIp = ip3, .clusterState = ubse::nodeController::UbseNodeClusterState::UBSE_NODE_WORKING};
++    const std::set<std::string> clusterIpSet = {ip1, ip2, ip3};
++
++    // 场景 1: targetNodeId 不为空且节点工作正常
+     std::string targetNodeId = "1";
+-    EXPECT_EQ(CheckReconciliationStatus(staticNodeInfoList, nodeMap, targetNodeId), UBSE_OK);
++    EXPECT_EQ(CheckReconciliationStatus(clusterIpSet, nodeMap, targetNodeId), UBSE_OK);
+ 
+     // 场景 2: targetNodeId 为空，且所有节点工作正常
+     targetNodeId = "";
+-    EXPECT_EQ(CheckReconciliationStatus(staticNodeInfoList, nodeMap, targetNodeId), UBSE_OK);
++    EXPECT_EQ(CheckReconciliationStatus(clusterIpSet, nodeMap, targetNodeId), UBSE_OK);
++
++    // 场景 3: targetNodeId 为空，且集群IP不存在于 node controller 中
++    std::set<std::string> unknownIpSet = clusterIpSet;
++    unknownIpSet.insert("192.168.0.100");
++    EXPECT_EQ(CheckReconciliationStatus(unknownIpSet, nodeMap, targetNodeId), UBSE_MEMCONTROLLER_ERROR_PAR_SUCCESS);
+ 
+-    // 场景 3: targetNodeId 为空，且节点不存在于 nodeMap 中
++    // 场景 4: targetNodeId 为空，且集群IP对应的节点不存在于 nodeMap 中
+     nodeMap.erase("1");
+-    EXPECT_EQ(CheckReconciliationStatus(staticNodeInfoList, nodeMap, targetNodeId),
+-              UBSE_MEMCONTROLLER_ERROR_PAR_SUCCESS);
+-
+-    // 场景 4: targetNodeId 为空，且节点存在于 nodeMap 中但不在工作状态
+-    nodeMap["1"] =
+-        ubse::nodeController::UbseNodeInfo{.clusterState = ubse::nodeController::UbseNodeClusterState::UBSE_NODE_INIT};
+-    EXPECT_EQ(CheckReconciliationStatus(staticNodeInfoList, nodeMap, targetNodeId),
+-              UBSE_MEMCONTROLLER_ERROR_PAR_SUCCESS);
++    EXPECT_EQ(CheckReconciliationStatus(clusterIpSet, nodeMap, targetNodeId), UBSE_MEMCONTROLLER_ERROR_PAR_SUCCESS);
++
++    // 场景 5: targetNodeId 为空，且节点存在于 nodeMap 中但不在工作状态
++    nodeMap["1"] = ubse::nodeController::UbseNodeInfo{
++        .comIp = ip1, .clusterState = ubse::nodeController::UbseNodeClusterState::UBSE_NODE_INIT};
++    EXPECT_EQ(CheckReconciliationStatus(clusterIpSet, nodeMap, targetNodeId), UBSE_MEMCONTROLLER_ERROR_PAR_SUCCESS);
+ }
+ 
+ TEST_F(TestUbseMemController, UbseGetNumaMemDebtInfo)
+@@ -191,6 +199,7 @@ TEST_F(TestUbseMemController, UbseGetNumaMemDebtInfo)
+     std::vector<UbseNumaMemoryDebtInfo> debtInfos;
+ 
+     // 场景 1: 获取账本信息失败
++    MOCKER(GetClusterIpSet).stubs().will(returnValue(UBSE_OK));
+     MOCKER(UbseGetMemDebtInfo).stubs().will(returnValue(UBSE_ERROR));
+     EXPECT_EQ(UbseGetNumaMemDebtInfo(debtInfos), UBSE_ERR_INTERNAL);
+ 
+@@ -604,6 +613,7 @@ TEST_F(TestUbseMemController, UbseGetAddrMemDebtInfoWithNode)
+     EXPECT_EQ(UbseGetAddrMemDebtInfoWithNode("", debtInfos), UBSE_ERR_INVALID_ARG);
+ 
+     // 场景 2: 节点不在静态列表中
++    MOCKER(GetClusterIpSet).stubs().will(returnValue(UBSE_OK));
+     MOCKER(IsNodeInStaticList).stubs().will(returnValue(false));
+     EXPECT_EQ(UbseGetAddrMemDebtInfoWithNode(nodeId, debtInfos), UBSE_ERR_INVALID_ARG);
+ 
